@@ -18,25 +18,25 @@
 */
 
 
-import * as zrUtil from 'zrender/src/core/util';
 import GlobalModel from '../../model/Global';
-import MapSeries from './MapSeries';
-import { Dictionary } from '../../util/types';
-import { GeoJSONRegion } from '../../coord/geo/Region';
+import { buildAllMapSeriesGroups, getMainMapSeries, mapSeriesGroupHasOwnGeo, SERIES_TYPE_MAP } from './MapSeries';
+import { createSimpleOverallStageHandler } from '../../util/model';
+import { createHashMap, each, HashMap } from 'zrender/src/core/util';
 
-export default function mapSymbolLayout(ecModel: GlobalModel) {
 
-    const processedMapType = {} as {[mapType: string]: boolean};
+export const mapSymbolLayoutStageHandler = createSimpleOverallStageHandler(SERIES_TYPE_MAP, mapSymbolLayout);
 
-    ecModel.eachSeriesByType('map', function (mapSeries: MapSeries) {
-        const mapType = mapSeries.getMapType();
-        if (mapSeries.getHostGeoModel() || processedMapType[mapType]) {
+function mapSymbolLayout(ecModel: GlobalModel) {
+
+    each(buildAllMapSeriesGroups(ecModel), function (mapSeriesGroup, groupKey) {
+        if (!getMainMapSeries(mapSeriesGroup) || !mapSeriesGroupHasOwnGeo(groupKey)) {
+            // map series on separate geo components only provide "choropleth map", but symbols are ignored.
             return;
         }
 
-        const mapSymbolOffsets = {} as Dictionary<number>;
+        const mapSymbolOffsets: HashMap<number, string> = createHashMap();
 
-        zrUtil.each(mapSeries.seriesGroup, function (subMapSeries) {
+        each(mapSeriesGroup.f, function (subMapSeries) {
             const geo = subMapSeries.coordinateSystem;
             const data = subMapSeries.originalData;
 
@@ -52,11 +52,11 @@ export default function mapSymbolLayout(ecModel: GlobalModel) {
                         return;
                     }
 
-                    const offset = mapSymbolOffsets[name] || 0;
+                    const offset = mapSymbolOffsets.get(name) || 0;
 
                     const point = geo.dataToPoint(region.getCenter());
 
-                    mapSymbolOffsets[name] = offset + 1;
+                    mapSymbolOffsets.set(name, offset + 1);
 
                     data.setItemLayout(idx, {
                         point: point,
@@ -66,15 +66,14 @@ export default function mapSymbolLayout(ecModel: GlobalModel) {
             }
         });
 
-        // Show label of those region not has legendSymbol(which is offset 0)
-        const data = mapSeries.getData();
+        // Show label of those region not has legendIcon (which is offset 0)
+        const data = getMainMapSeries(mapSeriesGroup).getData();
         data.each(function (idx) {
             const name = data.getName(idx);
             const layout = data.getItemLayout(idx) || {};
-            layout.showLabel = !mapSymbolOffsets[name];
+            layout.showLabel = !mapSymbolOffsets.get(name);
             data.setItemLayout(idx, layout);
         });
 
-        processedMapType[mapType] = true;
     });
 }

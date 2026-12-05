@@ -24,8 +24,9 @@ import {linearMap} from '../../util/number';
 import * as vec2 from 'zrender/src/core/vector';
 import * as zrUtil from 'zrender/src/core/util';
 import GlobalModel from '../../model/Global';
-import GraphSeriesModel, { GraphNodeItemOption, GraphEdgeItemOption } from './GraphSeries';
+import GraphSeriesModel, { GraphNodeItemOption, GraphEdgeItemOption, SERIES_TYPE_GRAPH } from './GraphSeries';
 import {getCurvenessForEdge} from '../helper/multipleGraphEdgeHelper';
+import { createSimpleOverallStageHandler } from '../../util/model';
 
 export interface ForceLayoutInstance {
     step(cb: (stopped: boolean) => void): void
@@ -34,15 +35,17 @@ export interface ForceLayoutInstance {
     setUnfixed(idx: number): void
 }
 
+export const graphForceLayoutStageHandler = createSimpleOverallStageHandler(SERIES_TYPE_GRAPH, graphForceLayout);
 
-export default function graphForceLayout(ecModel: GlobalModel) {
-    ecModel.eachSeriesByType('graph', function (graphSeries: GraphSeriesModel) {
+function graphForceLayout(ecModel: GlobalModel) {
+    ecModel.eachSeriesByType(SERIES_TYPE_GRAPH, function (graphSeries: GraphSeriesModel) {
         const coordSys = graphSeries.coordinateSystem;
         if (coordSys && coordSys.type !== 'view') {
             return;
         }
         if (graphSeries.get('layout') === 'force') {
-            const preservedPoints = graphSeries.preservedPoints || {};
+            const preservedPoints: GraphSeriesModel['preservedPoints'] =
+                graphSeries.preservedPoints || zrUtil.createHashMap();
             const graph = graphSeries.getGraph();
             const nodeData = graph.data;
             const edgeData = graph.edgeData;
@@ -51,7 +54,7 @@ export default function graphForceLayout(ecModel: GlobalModel) {
             if (graphSeries.preservedPoints) {
                 nodeData.each(function (idx) {
                     const id = nodeData.getId(idx);
-                    nodeData.setItemLayout(idx, preservedPoints[id] || [NaN, NaN]);
+                    nodeData.setItemLayout(idx, preservedPoints.get(id) || [NaN, NaN]);
                 });
             }
             else if (!initLayout || initLayout === 'none') {
@@ -131,7 +134,7 @@ export default function graphForceLayout(ecModel: GlobalModel) {
                     if (!nodes[i].fixed) {
                         graph.getNodeByIndex(i).setLayout(nodes[i].p);
                     }
-                    preservedPoints[nodeData.getId(i)] = nodes[i].p;
+                    preservedPoints.set(nodeData.getId(i), nodes[i].p);
                 }
                 for (let i = 0, l = edges.length; i < l; i++) {
                     const e = edges[i];
