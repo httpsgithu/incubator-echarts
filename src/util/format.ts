@@ -18,7 +18,8 @@
 */
 
 import * as zrUtil from 'zrender/src/core/util';
-import { parseDate, isNumeric, numericToNumber } from './number';
+import { encodeHTML } from 'zrender/src/core/dom';
+import { parseDate, isNumeric, numericToNumber, isNullableNumberFinite } from './number';
 import { TooltipRenderMode, ColorString, ZRColor, DimensionType } from './types';
 import { Dictionary } from 'zrender/src/core/types';
 import { GradientObject } from 'zrender/src/graphic/Gradient';
@@ -51,24 +52,7 @@ export function toCamelCase(str: string, upperCaseFirst?: boolean): string {
 
 export const normalizeCssArray = zrUtil.normalizeCssArray;
 
-
-const replaceReg = /([&<>"'])/g;
-const replaceMap: Dictionary<string> = {
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    '\'': '&#39;'
-};
-
-export function encodeHTML(source: string): string {
-    return source == null
-        ? ''
-        : (source + '').replace(replaceReg, function (str, c) {
-            return replaceMap[c];
-        });
-}
-
+export { encodeHTML };
 
 /**
  * Make value user readable for tooltip and label.
@@ -82,13 +66,13 @@ export function makeValueReadable(
     valueType: DimensionType,
     useUTC: boolean
 ): string {
-    const USER_READABLE_DEFUALT_TIME_PATTERN = '{yyyy}-{MM}-{dd} {hh}:{mm}:{ss}';
+    const USER_READABLE_DEFUALT_TIME_PATTERN = '{yyyy}-{MM}-{dd} {HH}:{mm}:{ss}';
 
     function stringToUserReadable(str: string): string {
         return (str && zrUtil.trim(str)) ? str : '-';
     }
     function isNumberUserReadable(num: number): boolean {
-        return !!(num != null && !isNaN(num) && isFinite(num));
+        return isNullableNumberFinite(num);
     }
 
     const isTypeTime = valueType === 'time';
@@ -117,6 +101,8 @@ export function makeValueReadable(
         ? addCommas(numericResult)
         : zrUtil.isStringSafe(value)
         ? stringToUserReadable(value)
+        : typeof value === 'boolean'
+        ? value + ''
         : '-';
 }
 
@@ -151,12 +137,13 @@ export function formatTpl(
     const $vars = paramsList[0].$vars || [];
     for (let i = 0; i < $vars.length; i++) {
         const alias = TPL_VAR_ALIAS[i];
-        tpl = tpl.replace(wrapVar(alias), wrapVar(alias, 0));
+        tpl = zrUtil.stringReplace(tpl, wrapVar(alias), wrapVar(alias, 0));
     }
     for (let seriesIdx = 0; seriesIdx < seriesLen; seriesIdx++) {
         for (let k = 0; k < $vars.length; k++) {
             const val = paramsList[seriesIdx][$vars[k]];
-            tpl = tpl.replace(
+            tpl = zrUtil.stringReplace(
+                tpl,
                 wrapVar(TPL_VAR_ALIAS[k], seriesIdx),
                 encode ? encodeHTML(val) : val
             );
@@ -171,7 +158,8 @@ export function formatTpl(
  */
 export function formatTplSimple(tpl: string, param: Dictionary<any>, encode?: boolean) {
     zrUtil.each(param, function (value, key) {
-        tpl = tpl.replace(
+        tpl = zrUtil.stringReplace(
+            tpl,
             '{' + key + '}',
             encode ? encodeHTML(value) : value
         );
@@ -226,7 +214,7 @@ export function getTooltipMarker(inOpt: ColorString | GetTooltipMarkerOpt, extra
     else {
         // Should better not to auto generate style name by auto-increment number here.
         // Because this util is usually called in tooltip formatter, which is probably
-        // called repeatly when mouse move and the auto-increment number increases fast.
+        // called repeatedly when mouse move and the auto-increment number increases fast.
         // Users can make their own style name by theirselves, make it unique and readable.
         const markerId = opt.markerId || 'markerX';
         return {
@@ -260,7 +248,7 @@ export function getTooltipMarker(inOpt: ColorString | GetTooltipMarkerOpt, extra
  *           and `module:echarts/util/number#parseDate`.
  * @inner
  */
-export function formatTime(tpl: string, value: unknown, isUTC: boolean) {
+export function formatTime(tpl: string, value: unknown, isUTC?: boolean) {
     if (__DEV__) {
         deprecateReplaceLog('echarts.format.formatTime', 'echarts.time.format');
     }
@@ -275,28 +263,28 @@ export function formatTime(tpl: string, value: unknown, isUTC: boolean) {
     }
 
     const date = parseDate(value);
-    const utc = isUTC ? 'UTC' : '';
-    const y = (date as any)['get' + utc + 'FullYear']();
-    const M = (date as any)['get' + utc + 'Month']() + 1;
-    const d = (date as any)['get' + utc + 'Date']();
-    const h = (date as any)['get' + utc + 'Hours']();
-    const m = (date as any)['get' + utc + 'Minutes']();
-    const s = (date as any)['get' + utc + 'Seconds']();
-    const S = (date as any)['get' + utc + 'Milliseconds']();
+    const getUTC = isUTC ? 'getUTC' : 'get';
+    const y = (date as any)[getUTC + 'FullYear']();
+    const M = (date as any)[getUTC + 'Month']() + 1;
+    const d = (date as any)[getUTC + 'Date']();
+    const h = (date as any)[getUTC + 'Hours']();
+    const m = (date as any)[getUTC + 'Minutes']();
+    const s = (date as any)[getUTC + 'Seconds']();
+    const S = (date as any)[getUTC + 'Milliseconds']();
 
-    tpl = tpl.replace('MM', pad(M, 2))
-        .replace('M', M)
-        .replace('yyyy', y)
-        .replace('yy', y % 100 + '')
-        .replace('dd', pad(d, 2))
-        .replace('d', d)
-        .replace('hh', pad(h, 2))
-        .replace('h', h)
-        .replace('mm', pad(m, 2))
-        .replace('m', m)
-        .replace('ss', pad(s, 2))
-        .replace('s', s)
-        .replace('SSS', pad(S, 3));
+    tpl = zrUtil.stringReplace(tpl, 'MM', pad(M, 2));
+    tpl = zrUtil.stringReplace(tpl, 'M', M);
+    tpl = zrUtil.stringReplace(tpl, 'yyyy', y);
+    tpl = zrUtil.stringReplace(tpl, 'yy', pad(y % 100 + '', 2));
+    tpl = zrUtil.stringReplace(tpl, 'dd', pad(d, 2));
+    tpl = zrUtil.stringReplace(tpl, 'd', d);
+    tpl = zrUtil.stringReplace(tpl, 'hh', pad(h, 2));
+    tpl = zrUtil.stringReplace(tpl, 'h', h);
+    tpl = zrUtil.stringReplace(tpl, 'mm', pad(m, 2));
+    tpl = zrUtil.stringReplace(tpl, 'm', m);
+    tpl = zrUtil.stringReplace(tpl, 'ss', pad(s, 2));
+    tpl = zrUtil.stringReplace(tpl, 's', s);
+    tpl = zrUtil.stringReplace(tpl, 'SSS', pad(S, 3));
 
     return tpl;
 }
@@ -344,6 +332,5 @@ export function windowOpen(link: string, target: string): void {
         window.open(link, target);
     }
 }
-
 
 export {getTextRect} from '../legacy/getTextRect';

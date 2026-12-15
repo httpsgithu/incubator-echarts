@@ -17,152 +17,183 @@
 * under the License.
 */
 
-import { isString, indexOf, each, bind, isArray, isDom } from 'zrender/src/core/util';
-import { toHex } from 'zrender/src/tool/color';
+import { isString, indexOf, each, bind, isFunction, isArray, isDom, retrieve2 } from 'zrender/src/core/util';
 import { normalizeEvent } from 'zrender/src/core/event';
-import { transformLocalCoord } from 'zrender/src/core/dom';
+import { transformLocalCoord, transformLocalCoordClear } from 'zrender/src/core/dom';
 import env from 'zrender/src/core/env';
-import { convertToColorString, toCamelCase, normalizeCssArray } from '../../util/format';
+import { convertToColorString, normalizeCssArray } from '../../util/format';
 import type ExtensionAPI from '../../core/ExtensionAPI';
 import type { ZRenderType } from 'zrender/src/zrender';
 import type { TooltipOption } from './TooltipModel';
 import Model from '../../model/Model';
 import type { ZRRawEvent } from 'zrender/src/core/types';
-import type { ColorString, ZRColor } from '../../util/types';
+import type { ZRColor } from '../../util/types';
 import type CanvasPainter from 'zrender/src/canvas/Painter';
 import type SVGPainter from 'zrender/src/svg/Painter';
 import {
     shouldTooltipConfine,
-    toCSSVendorPrefix,
     getComputedStyle,
-    TRANSFORM_VENDOR,
-    TRANSITION_VENDOR
 } from './helper';
 import { getPaddingFromTooltipModel } from './tooltipMarkup';
+import { CSS_TRANSFORM_VENDOR, CSS_TRANSITION_VENDOR } from '../../util/vendor';
+import { mathRound } from '../../util/number';
 
 /* global document, window */
-
-const CSS_TRANSITION_VENDOR = toCSSVendorPrefix(TRANSITION_VENDOR, 'transition');
-const CSS_TRANSFORM_VENDOR = toCSSVendorPrefix(TRANSFORM_VENDOR, 'transform');
 
 // eslint-disable-next-line
 const gCssText = `position:absolute;display:block;border-style:solid;white-space:nowrap;z-index:9999999;${env.transform3dSupported ? 'will-change:transform;' : ''}`;
 
-function mirrorPos(pos: string): string {
-    pos = pos === 'left'
+/**
+ * SECURITY: This method must guarantee the returned value is only 'left' | 'right' | 'top' | 'bottom',
+ * otherwise, malicious CSS declaration injections may be introduced via `TooltipOption['position']`.
+ */
+function mirrorAndSanitizePos(pos: TooltipOption['position']): 'left' | 'right' | 'top' | 'bottom' {
+    return pos === 'left'
         ? 'right'
         : pos === 'right'
         ? 'left'
         : pos === 'top'
         ? 'bottom'
         : 'top';
-    return pos;
 }
 
 function assembleArrow(
-    backgroundColor: ColorString,
+    el: HTMLDivElement,
+    tooltipModel: Model<TooltipOption>,
     borderColor: ZRColor,
-    arrowPosition: TooltipOption['position']
-) {
-    if (!isString(arrowPosition) || arrowPosition === 'inside') {
-        return '';
+    arrowPosOption: TooltipOption['position']
+): void {
+    if (!el.childNodes.length // no arrow if empty
+        || !isString(arrowPosOption)
+        || arrowPosOption === 'inside'
+        || tooltipModel.get('trigger') !== 'item'
+        || shouldTooltipConfine(tooltipModel)
+    ) {
+        return;
     }
+
+    const arrowPos = mirrorAndSanitizePos(arrowPosOption);
+
+    const arrowEl = document.createElement('div');
+    const arrowCSSStyle = arrowEl.style;
+
+    const backgroundColor = tooltipModel.get('backgroundColor');
+    const borderWidth = tooltipModel.get('borderWidth');
 
     borderColor = convertToColorString(borderColor);
-    const arrowPos = mirrorPos(arrowPosition);
-    let positionStyle = `${arrowPos}:-6px;`;
-    let transformStyle = CSS_TRANSFORM_VENDOR + ':';
+    const arrowSize = Math.max(Math.round(borderWidth) * 1.5, 6);
+    let rotateDeg;
     if (indexOf(['left', 'right'], arrowPos) > -1) {
-        positionStyle += 'top:50%';
-        transformStyle += `translateY(-50%) rotate(${arrowPos === 'left' ? -225 : -45}deg)`;
+        arrowCSSStyle.top = '50%';
+        arrowCSSStyle[CSS_TRANSFORM_VENDOR.c as 'transform'] =
+            `translateY(-50%) rotate(${rotateDeg = arrowPos === 'left' ? -225 : -45}deg)`;
     }
     else {
-        positionStyle += 'left:50%';
-        transformStyle += `translateX(-50%) rotate(${arrowPos === 'top' ? 225 : 45}deg)`;
+        arrowCSSStyle.left = '50%';
+        arrowCSSStyle[CSS_TRANSFORM_VENDOR.c as 'transform'] =
+            `translateX(-50%) rotate(${rotateDeg = arrowPos === 'top' ? 225 : 45}deg)`;
     }
 
-    const borderStyle = `${borderColor} solid 1px;`;
-    const styleCss = [
-        'position:absolute;width:10px;height:10px;',
-        `${positionStyle};${transformStyle};`,
-        `border-bottom:${borderStyle}`,
-        `border-right:${borderStyle}`,
-        `background-color:${backgroundColor};`,
-        'box-shadow:8px 8px 16px -3px #000;'
-    ];
-    return `<div style="${styleCss.join('')}"></div>`;
+    const rotateRadian = rotateDeg * Math.PI / 180;
+    const arrowWH = arrowSize + borderWidth;
+    const rotatedWH = arrowWH * Math.abs(Math.cos(rotateRadian)) + arrowWH * Math.abs(Math.sin(rotateRadian));
+    const arrowOffset = Math.round(((rotatedWH - Math.SQRT2 * borderWidth) / 2
+        + Math.SQRT2 * borderWidth - (rotatedWH - arrowWH) / 2) * 100) / 100;
+    arrowCSSStyle[arrowPos] = `-${arrowOffset}px`;
+
+    const borderStyle = `${borderColor} solid ${borderWidth}px`;
+
+    arrowCSSStyle.position = 'absolute';
+    arrowCSSStyle.width = `${arrowSize}px`;
+    arrowCSSStyle.height = `${arrowSize}px`;
+    arrowCSSStyle.zIndex = '-1';
+    arrowCSSStyle.borderBottom = borderStyle;
+    arrowCSSStyle.borderRight = borderStyle;
+    arrowCSSStyle.backgroundColor = backgroundColor;
+
+    // no need to create a new parent element, but it's not supported by IE 10 and older.
+    // const arrowEl = document.createRange().createContextualFragment(arrow);
+    el.appendChild(arrowEl);
 }
 
-function assembleTransition(duration: number, onlyFade?: boolean): string {
+function assembleTransition(
+    style: CSSStyleDeclaration, duration: number, onlyFadeTransition: boolean, enableDisplayTransition: boolean
+): void {
     const transitionCurve = 'cubic-bezier(0.23,1,0.32,1)';
-    let transitionOption = ` ${duration / 2}s ${transitionCurve}`;
-    let transitionText = `opacity${transitionOption},visibility${transitionOption}`;
-    if (!onlyFade) {
+    let transitionOption = '';
+    let transitionText = '';
+    if (enableDisplayTransition) {
+        transitionOption = ` ${duration / 2}s ${transitionCurve}`;
+        transitionText = `opacity${transitionOption},visibility${transitionOption}`;
+    }
+    if (!onlyFadeTransition) {
         transitionOption = ` ${duration}s ${transitionCurve}`;
-        transitionText += env.transformSupported
-            ? `,${TRANSFORM_VENDOR}${transitionOption}`
-            : `,left${transitionOption},top${transitionOption}`;
+        transitionText += (transitionText.length ? ',' : '') + (
+            env.transformSupported
+                ? `${CSS_TRANSFORM_VENDOR.k}${transitionOption}`
+                : `,left${transitionOption},top${transitionOption}`
+        );
     }
 
-    return CSS_TRANSITION_VENDOR + ':' + transitionText;
+    style[CSS_TRANSITION_VENDOR.c as 'transition'] = transitionText;
 }
 
-function assembleTransform(x: number, y: number, toString?: boolean) {
+function assembleTransform(style: CSSStyleDeclaration, x: number, y: number): void {
     // If using float on style, the final width of the dom might
     // keep changing slightly while mouse move. So `toFixed(0)` them.
     const x0 = x.toFixed(0) + 'px';
     const y0 = y.toFixed(0) + 'px';
     // not support transform, use `left` and `top` instead.
     if (!env.transformSupported) {
-        return toString
-            ? `top:${y0};left:${x0};`
-            : [['top', y0], ['left', x0]];
+        style.top = y0;
+        style.left = x0;
+        return;
     }
     // support transform
     const is3d = env.transform3dSupported;
-    const translate = `translate${is3d ? '3d' : ''}(${x0},${y0}${is3d ? ',0' : ''})`;
-    return toString
-        ? 'top:0;left:0;' + CSS_TRANSFORM_VENDOR + ':' + translate + ';'
-        : [['top', 0], ['left', 0], [TRANSFORM_VENDOR, translate]];
+    style.top = style.left = '0';
+    style[CSS_TRANSFORM_VENDOR.c as 'transform'] = `translate${is3d ? '3d' : ''}(${x0},${y0}${is3d ? ',0' : ''})`;
 }
 
-/**
- * @param {Object} textStyle
- * @return {string}
- * @inner
- */
-function assembleFont(textStyleModel: Model<TooltipOption['textStyle']>): string {
-    const cssText = [];
-
-    const fontSize = textStyleModel.get('fontSize');
+function assembleFont(style: CSSStyleDeclaration, textStyleModel: Model<TooltipOption['textStyle']>): void {
     const color = textStyleModel.getTextColor();
 
-    color && cssText.push('color:' + color);
+    if (color) {
+        style.color = color;
+    }
 
-    cssText.push('font:' + textStyleModel.getFont());
+    style.font = textStyleModel.getFont();
 
-    fontSize
-        // @ts-ignore, leave it to the tooltip refactor.
-        && cssText.push('line-height:' + Math.round(fontSize * 3 / 2) + 'px');
+    const fontSize = textStyleModel.get('fontSize');
+    if (fontSize) {
+        // zrender `lineHeight` only supports 'px', so keep consistent.
+        style.lineHeight = retrieve2(textStyleModel.get('lineHeight'), mathRound(+fontSize * 3 / 2)) + 'px';
+    }
 
     const shadowColor = textStyleModel.get('textShadowColor');
     const shadowBlur = textStyleModel.get('textShadowBlur') || 0;
     const shadowOffsetX = textStyleModel.get('textShadowOffsetX') || 0;
     const shadowOffsetY = textStyleModel.get('textShadowOffsetY') || 0;
-    shadowColor && shadowBlur
-        && cssText.push('text-shadow:' + shadowOffsetX + 'px ' + shadowOffsetY + 'px '
-            + shadowBlur + 'px ' + shadowColor);
+    if (shadowColor && shadowBlur) {
+        style.textShadow = shadowOffsetX + 'px ' + shadowOffsetY + 'px '
+            + shadowBlur + 'px ' + shadowColor;
+    }
 
-    each(['decoration', 'align'] as const, function (name) {
-        const val = textStyleModel.get(name);
-        val && cssText.push('text-' + name + ':' + val);
+    each(['Decoration', 'Align'] as const, function (camelName) {
+        const val = textStyleModel.get(camelName.toLowerCase() as 'decoration' | 'align');
+        if (val) {
+            style[`text${camelName}`] = val;
+        }
     });
-
-    return cssText.join(';');
 }
 
-function assembleCssText(tooltipModel: Model<TooltipOption>, enableTransition?: boolean, onlyFade?: boolean) {
-    const cssText: string[] = [];
+function assembleCssText(
+    style: CSSStyleDeclaration,
+    tooltipModel: Model<TooltipOption>,
+    enableTransition: boolean,
+    onlyFadeTransition: boolean,
+    enableDisplayTransition: boolean
+): void {
     const transitionDuration = tooltipModel.get('transitionDuration');
     const backgroundColor = tooltipModel.get('backgroundColor');
     const shadowBlur = tooltipModel.get('shadowBlur');
@@ -171,54 +202,51 @@ function assembleCssText(tooltipModel: Model<TooltipOption>, enableTransition?: 
     const shadowOffsetY = tooltipModel.get('shadowOffsetY');
     const textStyleModel = tooltipModel.getModel('textStyle');
     const padding = getPaddingFromTooltipModel(tooltipModel, 'html');
-    const boxShadow = `${shadowOffsetX}px ${shadowOffsetY}px ${shadowBlur}px ${shadowColor}`;
 
-    cssText.push('box-shadow:' + boxShadow);
-    // Animation transition. Do not animate when transitionDuration is 0.
-    enableTransition && transitionDuration && cssText.push(assembleTransition(transitionDuration, onlyFade));
+    style.boxShadow = `${shadowOffsetX}px ${shadowOffsetY}px ${shadowBlur}px ${shadowColor}`;
+
+    // Animation transition. Do not animate when transitionDuration <= 0.
+    if (enableTransition && transitionDuration > 0) {
+        assembleTransition(style, transitionDuration, onlyFadeTransition, enableDisplayTransition);
+    }
 
     if (backgroundColor) {
-        if (env.canvasSupported) {
-            cssText.push('background-color:' + backgroundColor);
-        }
-        else {
-            // for ie
-            cssText.push(
-                'background-color:#' + toHex(backgroundColor)
-            );
-            cssText.push('filter:alpha(opacity=70)');
-        }
+        style.backgroundColor = backgroundColor;
     }
 
     // Border style
-    each(['width', 'color', 'radius'] as const, function (name) {
-        const borderName = 'border-' + name;
-        const camelCase = toCamelCase(borderName) as 'borderWidth' | 'borderColor' | 'borderRadius';
-        const val = tooltipModel.get(camelCase);
-        val != null
-            && cssText.push(borderName + ':' + val + (name === 'color' ? '' : 'px'));
+    each(['Width', 'Color', 'Radius'] as const, function (camelName) {
+        const camelProp = `border${camelName}` as 'borderWidth' | 'borderColor' | 'borderRadius';
+        const val = tooltipModel.get(camelProp);
+        if (val != null) {
+            style[camelProp] = val + (camelName === 'Color' ? '' : 'px');
+        }
     });
 
     // Text style
-    cssText.push(assembleFont(textStyleModel));
+    assembleFont(style, textStyleModel);
 
     // Padding
     if (padding != null) {
-        cssText.push('padding:' + normalizeCssArray(padding).join('px ') + 'px');
+        style.padding = normalizeCssArray(padding).join('px ') + 'px';
     }
-
-    return cssText.join(';') + ';';
 }
 
 // If not able to make, do not modify the input `out`.
-function makeStyleCoord(out: number[], zr: ZRenderType, appendToBody: boolean, zrX: number, zrY: number) {
+function makeStyleCoord(
+    out: number[],
+    zr: ZRenderType,
+    container: HTMLElement | null | undefined,
+    zrX: number,
+    zrY: number
+) {
     const zrPainter = zr && zr.painter;
 
-    if (appendToBody) {
+    if (container) {
         const zrViewportRoot = zrPainter && zrPainter.getViewportRoot();
         if (zrViewportRoot) {
             // Some APPs might use scale on body, so we support CSS transform here.
-            transformLocalCoord(out, zrViewportRoot, document.body, zrX, zrY);
+            transformLocalCoord(out, zrViewportRoot, container, zrX, zrY);
         }
     }
     else {
@@ -240,27 +268,27 @@ function makeStyleCoord(out: number[], zr: ZRenderType, appendToBody: boolean, z
 
 interface TooltipContentOption {
     /**
-     * `false`: the DOM element will be inside the container. Default value.
-     * `true`: the DOM element will be appended to HTML body, which avoid
-     *  some overflow clip but intrude outside of the container.
+     * Specify target container of the tooltip element.
+     * Can either be an HTMLElement, CSS selector string, or a function that returns an HTMLElement.
      */
-    appendToBody: boolean
+    appendTo: ((chartContainer: HTMLElement) => HTMLElement | undefined | null) | HTMLElement | string
 }
 
 class TooltipHTMLContent {
 
     el: HTMLDivElement;
 
-    private _container: HTMLElement;
+    private _api: ExtensionAPI;
+    private _container: HTMLElement | undefined | null;
 
     private _show: boolean = false;
 
     private _styleCoord: [number, number, number, number] = [0, 0, 0, 0];
-    private _appendToBody: boolean;
 
     private _enterable = true;
     private _zr: ZRenderType;
 
+    private _alwaysShowContent: boolean = false;
     private _hideTimeout: number;
     /**
      * Hide delay time
@@ -275,8 +303,9 @@ class TooltipHTMLContent {
      */
     private _longHideTimeout: number;
 
+    private _enableDisplayTransition: boolean;
+
     constructor(
-        container: HTMLElement,
         api: ExtensionAPI,
         opt: TooltipContentOption
     ) {
@@ -289,17 +318,21 @@ class TooltipHTMLContent {
         (el as any).domBelongToZr = true;
         this.el = el;
         const zr = this._zr = api.getZr();
-        const appendToBody = this._appendToBody = opt && opt.appendToBody;
 
-        makeStyleCoord(this._styleCoord, zr, appendToBody, api.getWidth() / 2, api.getHeight() / 2);
+        const appendTo = opt.appendTo;
+        const container: HTMLElement | null | undefined = appendTo && (
+            isString(appendTo)
+                ? document.querySelector(appendTo)
+                : isDom(appendTo)
+                    ? appendTo
+                    : isFunction(appendTo) && appendTo(api.getDom())
+        );
 
-        if (appendToBody) {
-            document.body.appendChild(el);
-        }
-        else {
-            container.appendChild(el);
-        }
+        makeStyleCoord(this._styleCoord, zr, container, api.getWidth() / 2, api.getHeight() / 2);
 
+        (container || api.getDom()).appendChild(el);
+
+        this._api = api;
         this._container = container;
 
         // FIXME
@@ -348,16 +381,24 @@ class TooltipHTMLContent {
     update(tooltipModel: Model<TooltipOption>) {
         // FIXME
         // Move this logic to ec main?
-        const container = this._container;
-        const position = getComputedStyle(container, 'position');
-        const domStyle = container.style;
-        if (domStyle.position !== 'absolute' && position !== 'absolute') {
-            domStyle.position = 'relative';
+        if (!this._container) {
+            const container = this._api.getDom();
+            const position = getComputedStyle(container, 'position');
+            const domStyle = container.style;
+            if (domStyle.position !== 'absolute' && position !== 'absolute') {
+                domStyle.position = 'relative';
+            }
         }
 
         // move tooltip if chart resized
         const alwaysShowContent = tooltipModel.get('alwaysShowContent');
         alwaysShowContent && this._moveIfResized();
+
+        // update alwaysShowContent
+        this._alwaysShowContent = alwaysShowContent;
+
+        this._enableDisplayTransition = tooltipModel.get('displayTransition')
+            && tooltipModel.get('transitionDuration') > 0;
 
         // update className
         this.el.className = tooltipModel.get('className') || '';
@@ -377,18 +418,26 @@ class TooltipHTMLContent {
             style.display = 'none';
         }
         else {
-            style.cssText = gCssText
-                + assembleCssText(tooltipModel, !this._firstShow, this._longHide)
-                // initial transform
-                + assembleTransform(styleCoord[0], styleCoord[1], true)
-                + `border-color:${convertToColorString(nearPointColor)};`
-                + (tooltipModel.get('extraCssText') || '')
-                // If mouse occasionally move over the tooltip, a mouseout event will be
-                // triggered by canvas, and cause some unexpectable result like dragging
-                // stop, "unfocusAdjacency". Here `pointer-events: none` is used to solve
-                // it. Although it is not supported by IE8~IE10, fortunately it is a rare
-                // scenario.
-                + `;pointer-event:${this._enterable ? 'auto' : 'none'}`;
+            // SECURITY: Use CSSOM API to minimize CSS injection - users generally do not need to
+            // worry about risks on most options.
+            style.cssText = gCssText;
+            assembleCssText(style, tooltipModel, !this._firstShow, this._longHide, this._enableDisplayTransition);
+            // initial transform
+            assembleTransform(style, styleCoord[0], styleCoord[1]);
+            style.borderColor = convertToColorString(nearPointColor);
+
+            const extraCssTextOption = tooltipModel.get('extraCssText');
+            if (extraCssTextOption) {
+                // SECURITY: Users should guarantee that `extraCssText` is from tursted source or is sanitized.
+                style.cssText += extraCssTextOption;
+            }
+
+            // If mouse occasionally move over the tooltip, a mouseout event will be
+            // triggered by canvas, and cause some unexpectable result like dragging
+            // stop, "unfocusAdjacency". Here `pointer-events: none` is used to solve
+            // it. Although it is not supported by IE8~IE10, fortunately it is a rare
+            // scenario.
+            style.pointerEvents = this._enterable ? 'auto' : 'none';
         }
 
         this._show = true;
@@ -397,22 +446,19 @@ class TooltipHTMLContent {
     }
 
     setContent(
-        content: string | HTMLElement[],
+        content: string | HTMLElement | HTMLElement[],
         markers: unknown,
         tooltipModel: Model<TooltipOption>,
         borderColor?: ZRColor,
         arrowPosition?: TooltipOption['position']
     ) {
+        const el = this.el;
+
         if (content == null) {
+            el.innerHTML = '';
             return;
         }
 
-        const el = this.el;
-
-        if (isString(arrowPosition) && tooltipModel.get('trigger') === 'item'
-            && !shouldTooltipConfine(tooltipModel)) {
-            content += assembleArrow(tooltipModel.get('backgroundColor'), borderColor, arrowPosition);
-        }
         if (isString(content)) {
             el.innerHTML = content;
         }
@@ -428,6 +474,8 @@ class TooltipHTMLContent {
                 }
             }
         }
+
+        assembleArrow(el, tooltipModel, borderColor, arrowPosition);
     }
 
     setEnterable(enterable: boolean) {
@@ -436,19 +484,18 @@ class TooltipHTMLContent {
 
     getSize() {
         const el = this.el;
-        return [el.clientWidth, el.clientHeight];
+        return el ? [el.offsetWidth, el.offsetHeight] : [0, 0];
     }
 
     moveTo(zrX: number, zrY: number) {
+        if (!this.el) {
+            return;
+        }
         const styleCoord = this._styleCoord;
-        makeStyleCoord(styleCoord, this._zr, this._appendToBody, zrX, zrY);
+        makeStyleCoord(styleCoord, this._zr, this._container, zrX, zrY);
 
         if (styleCoord[0] != null && styleCoord[1] != null) {
-            const style = this.el.style;
-            const transforms = assembleTransform(styleCoord[0], styleCoord[1]) as string[][];
-            each(transforms, (transform) => {
-              style[transform[0] as any] = transform[1];
-            });
+            assembleTransform(this.el.style, styleCoord[0], styleCoord[1]);
         }
     }
 
@@ -469,15 +516,20 @@ class TooltipHTMLContent {
 
     hide() {
         const style = this.el.style;
-        style.visibility = 'hidden';
-        style.opacity = '0';
+        if (this._enableDisplayTransition) {
+            style.visibility = 'hidden';
+            style.opacity = '0';
+        }
+        else {
+            style.display = 'none';
+        }
         env.transform3dSupported && (style.willChange = '');
         this._show = false;
         this._longHideTimeout = setTimeout(() => this._longHide = true, 500) as any;
     }
 
     hideLater(time?: number) {
-        if (this._show && !(this._inContent && this._enterable)) {
+        if (this._show && !(this._inContent && this._enterable) && !this._alwaysShowContent) {
             if (time) {
                 this._hideDelay = time;
                 // Set show false to avoid invoke hideLater multiple times
@@ -495,22 +547,20 @@ class TooltipHTMLContent {
     }
 
     dispose() {
-        this.el.parentNode.removeChild(this.el);
-    }
+        clearTimeout(this._hideTimeout);
+        clearTimeout(this._longHideTimeout);
 
-    getOuterSize() {
-        let width = this.el.clientWidth;
-        let height = this.el.clientHeight;
+        const zr = this._zr;
+        transformLocalCoordClear(zr && zr.painter && zr.painter.getViewportRoot(), this._container);
 
-        // Consider browser compatibility.
-        // IE8 does not support getComputedStyle.
-        const stl = getComputedStyle(this.el);
-        if (stl) {
-            width += parseInt(stl.borderLeftWidth, 10) + parseInt(stl.borderRightWidth, 10);
-            height += parseInt(stl.borderTopWidth, 10) + parseInt(stl.borderBottomWidth, 10);
+        const el = this.el;
+        if (el) {
+            el.onmouseenter = el.onmousemove = el.onmouseleave = null;
+            const parentNode = el.parentNode;
+            parentNode && parentNode.removeChild(el);
         }
 
-        return {width: width, height: height};
+        this.el = this._container = null;
     }
 
 }

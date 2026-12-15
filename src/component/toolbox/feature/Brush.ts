@@ -87,7 +87,7 @@ class BrushFeature extends ToolboxFeature<ToolboxBrushFeatureOption> {
         const availableIcons = model.get('icon', true);
         const icons: ToolboxBrushFeatureOption['icon'] = {};
         zrUtil.each(model.get('type', true), function (type) {
-            if (availableIcons[type]) {
+            if (zrUtil.notProtoKey(type) && availableIcons[type]) {
                 icons[type] = availableIcons[type];
             }
         });
@@ -143,7 +143,7 @@ class BrushFeature extends ToolboxFeature<ToolboxBrushFeatureOption> {
                 /* eslint-enable */
             },
             // `rect`, `polygon`, `lineX`, `lineY`, `keep`, `clear`
-            title: ecModel.getLocale(['toolbox', 'brush', 'title'])
+            title: ecModel.getLocaleModel().get(['toolbox', 'brush', 'title'])
         };
 
         return defaultOption;
